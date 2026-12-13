@@ -261,6 +261,17 @@ impl ItModule {
                 patterns.push(vec![vec![]]);
             }
         }
+        // `unpack` gives every row all 64 channels; the import works on them
+        // three times over (a copy, effect memory, the DAW layer), all patterns
+        // at once — a 4.5 MB IT took 270 MB. The channels past the last one
+        // with data are empty: keep one of them, where the header's global
+        // volume goes when every used channel has an effect (the first free
+        // slot, as with all 64), and drop the rest.
+        let width = (used_channels + 1).min(64);
+        for row in patterns.iter_mut().flatten() {
+            row.truncate(width);
+            row.shrink_to_fit();
+        }
 
         // === Samples ======================================================
 
