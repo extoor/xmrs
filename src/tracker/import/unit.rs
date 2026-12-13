@@ -91,6 +91,18 @@ impl Default for TrackImportUnit {
 }
 
 impl TrackImportUnit {
+    /// Nothing in it: no note, instrument, velocity of its own or effect (what an
+    /// empty slot of a pattern becomes).
+    pub fn is_blank(&self) -> bool {
+        self.note == CellNote::default()
+            && self.velocity == Volume::FULL
+            && self.instrument.is_none()
+            && self.effects.is_empty()
+            && self.navigation.is_empty()
+            && self.song_level.is_empty()
+            && self.midi_macros.is_empty()
+    }
+
     /// Bake this import-side cell into a runtime
     /// [`crate::core::cell::Cell`] in one step:
     ///

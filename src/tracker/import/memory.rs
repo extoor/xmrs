@@ -782,9 +782,8 @@ impl ImportMemory {
         order: &[Vec<usize>],
         patterns: &[Vec<Vec<PatternSlot>>],
     ) -> Vec<Vec<Vec<TrackImportUnit>>> {
-        let mut source: Vec<Vec<Vec<TrackImportUnit>>> = patterns
-            .iter()
-            .map(|pattern| match mem {
+        let unpack = |pattern: &[Vec<PatternSlot>]| -> Vec<Vec<TrackImportUnit>> {
+            match mem {
                 #[cfg(any(feature = "import_mod", feature = "import_xm"))]
                 MemoryType::Mod | MemoryType::Xm => {
                     // ProTracker (`.mod`) vibrato is 4× shallower than
@@ -805,6 +804,49 @@ impl ImportMemory {
                 // well-formed build this arm is dead code.
                 #[allow(unreachable_patterns)]
                 _ => unreachable!("MemoryType dispatched to a disabled format importer"),
+            }
+        };
+        // Patterns come as wide as the format allows (64 channels for IT, 32
+        // for S3M), and every pattern the file has, played or not: the grid
+        // below costs 120 bytes a cell, all patterns at once — a 40 KB S3M
+        // took 25 MB, a 4.5 MB IT 37 MB. Only the patterns an order list names
+        // are unpacked (the memory below and the DAW layer, through the
+        // timeline, read no other), and the channels past the last one with
+        // anything in them are left out: a first pass finds it, one pattern at
+        // a time.
+        let mut named = alloc::vec![false; patterns.len()];
+        for &p in order.iter().flatten() {
+            if let Some(n) = named.get_mut(p) {
+                *n = true;
+            }
+        }
+        let width = patterns
+            .iter()
+            .zip(&named)
+            .filter(|(_, named)| **named)
+            .map(|(pattern, _)| {
+                unpack(pattern)
+                    .iter()
+                    .filter_map(|row| row.iter().rposition(|u| !u.is_blank()))
+                    .max()
+                    .map_or(0, |last| last + 1)
+            })
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let mut source: Vec<Vec<Vec<TrackImportUnit>>> = patterns
+            .iter()
+            .zip(&named)
+            .map(|(pattern, named)| {
+                if !named {
+                    return Vec::new();
+                }
+                let mut rows = unpack(pattern);
+                for row in &mut rows {
+                    row.truncate(width);
+                    row.shrink_to_fit();
+                }
+                rows
             })
             .collect();
 
