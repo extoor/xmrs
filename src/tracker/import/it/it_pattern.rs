@@ -114,7 +114,45 @@ impl ItPattern {
         used
     }
 
+    /// One past the highest channel `unpack` puts data in (a note, an
+    /// instrument, a volume or an effect, given or "the last one"), with its
+    /// own reading of the channel byte (`(mask - 1) & 63`).
+    pub fn written_channels(&self) -> usize {
+        const SKIP: [usize; 16] = [0, 1, 1, 2, 1, 2, 2, 3, 2, 3, 3, 4, 3, 4, 4, 5];
+        let d = &self.packed_data;
+        let rows = self.row_count.max(0) as usize;
+        let mut masks = [0u8; 64];
+        let (mut written, mut row, mut i) = (0, 0, 0);
+        while row < rows && i < d.len() {
+            let b = d[i];
+            i += 1;
+            if b == 0 {
+                row += 1;
+                continue;
+            }
+            let ch = ((b - 1) & 63) as usize;
+            if b & 0x80 != 0 {
+                let Some(&m) = d.get(i) else { break };
+                masks[ch] = m;
+                i += 1;
+            }
+            let m = masks[ch];
+            if m != 0 {
+                written = written.max(ch + 1);
+            }
+            i += SKIP[(m & 0x0F) as usize];
+        }
+        written
+    }
+
     pub fn unpack(&self) -> Result<Vec<Vec<PatternSlot>>, ImportError> {
+        self.unpack_to(64)
+    }
+
+    /// [`Self::unpack`] with rows of `width` channels (at most 64): the
+    /// channels from `width` on must carry nothing ([`Self::written_channels`]).
+    pub fn unpack_to(&self, width: usize) -> Result<Vec<Vec<PatternSlot>>, ImportError> {
+        let width = width.min(64);
         if self.row_count <= 0 {
             return Ok(vec![]);
         }
@@ -126,7 +164,7 @@ impl ItPattern {
             volume: NO_VOL_COL,
             ..PatternSlot::default()
         };
-        let mut result = vec![vec![no_vol_default; 64]; self.row_count as usize];
+        let mut result = vec![vec![no_vol_default; width]; self.row_count as usize];
         let mut last_mask_vars = [0u8; 64];
         // Per-channel last-READ values. ITTECH specifies that the
         // "use last <field> for channel" mask bits (0x10 note, 0x20
@@ -211,7 +249,9 @@ impl ItPattern {
                     slot.effect_parameter = last_effect_parameter[ch];
                 }
 
-                row_slots[ch] = slot;
+                if let Some(cell) = row_slots.get_mut(ch) {
+                    *cell = slot;
+                }
 
                 channel_mask = match data_iter.next() {
                     Some(&mask) => mask,

@@ -43,7 +43,7 @@ impl Module {
     pub fn load_it(source: &[u8]) -> Result<Self, ImportError> {
         use super::it::it_module::ItModule;
 
-        Ok(ItModule::load(source)?.to_module())
+        Ok(ItModule::load(source)?.into_module())
     }
 
     /// Try to import a David Whittaker custom Amiga `.dw` file.

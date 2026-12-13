@@ -244,8 +244,16 @@ impl ItModule {
 
         // === Patterns =====================================================
 
-        let mut patterns: Vec<Vec<Vec<PatternSlot>>> = vec![];
+        // `unpack` gives every row all 64 channels, and the import works on
+        // them three times over (a copy, effect memory, the DAW layer), all
+        // patterns at once: a 4.5 MB IT took 270 MB. The channels past the last
+        // one with data are empty: the rows are unpacked only up to those plus
+        // one, where the header's global volume goes when every used channel
+        // has an effect (the first free slot, as with all 64). The packed
+        // patterns tell the width first.
+        let mut packed: Vec<Option<ItPattern>> = vec![];
         let mut used_channels = 0;
+        let mut written = 0;
         for pattern_seek in &pattern_offsets {
             if ser_it_module.len() < *pattern_seek as usize {
                 return Err(ImportError::UnexpectedEof);
@@ -255,22 +263,19 @@ impl ItModule {
                 let data = &ser_it_module[*pattern_seek as usize..];
                 let itpattern = ItPattern::load(data)?;
                 used_channels = used_channels.max(itpattern.used_channels());
-                let pattern = itpattern.unpack()?;
-                patterns.push(pattern);
+                written = written.max(itpattern.written_channels());
+                packed.push(Some(itpattern));
             } else {
-                patterns.push(vec![vec![]]);
+                packed.push(None);
             }
         }
-        // `unpack` gives every row all 64 channels; the import works on them
-        // three times over (a copy, effect memory, the DAW layer), all patterns
-        // at once — a 4.5 MB IT took 270 MB. The channels past the last one
-        // with data are empty: keep one of them, where the header's global
-        // volume goes when every used channel has an effect (the first free
-        // slot, as with all 64), and drop the rest.
-        let width = (used_channels + 1).min(64);
-        for row in patterns.iter_mut().flatten() {
-            row.truncate(width);
-            row.shrink_to_fit();
+        let width = (written + 1).min(64);
+        let mut patterns: Vec<Vec<Vec<PatternSlot>>> = Vec::with_capacity(packed.len());
+        for itpattern in packed {
+            match itpattern {
+                Some(itpattern) => patterns.push(itpattern.unpack_to(width)?),
+                None => patterns.push(vec![vec![]]),
+            }
         }
 
         // === Samples ======================================================
@@ -604,6 +609,17 @@ impl ItModule {
     }
 
     pub fn to_module(&self) -> Module {
+        self.to_module_with(self.patterns.clone())
+    }
+
+    /// [`Self::to_module`] taking the patterns out of the module: no copy of them
+    /// lives through the import (the loader's way, the module is dropped after).
+    pub fn into_module(mut self) -> Module {
+        let patterns = core::mem::take(&mut self.patterns);
+        self.to_module_with(patterns)
+    }
+
+    fn to_module_with(&self, mut patterns_for_unpack: Vec<Vec<Vec<PatternSlot>>>) -> Module {
         let it_type = if self.header.is_ompt() { "MP" } else { "IT" };
         let mut module = Module {
             name: self.header.song_name.clone(),
@@ -716,7 +732,6 @@ impl ItModule {
         // Inject header defaults (global*mix volume, per-channel pan
         // and vol) into row 0 of the first-played pattern BEFORE
         // unpack, so they pass through the normal IT effect parser.
-        let mut patterns_for_unpack = self.patterns.clone();
         self.inject_header_defaults(&mut patterns_for_unpack);
         let pattern_order = orders_helper::parse_orders(&self.orders);
         let pattern = im.unpack_patterns(
@@ -725,6 +740,7 @@ impl ItModule {
             &pattern_order,
             &patterns_for_unpack,
         );
+        drop(patterns_for_unpack);
 
         // Prepare Samples
         let mut samples: Vec<Sample> = vec![];
