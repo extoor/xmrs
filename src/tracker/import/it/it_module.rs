@@ -43,6 +43,9 @@ pub struct ItModule {
     samples_header: Vec<ItSampleHeader>,
     patterns: Vec<Vec<Vec<PatternSlot>>>,
     samples: Vec<Option<SampleDataType>>,
+    /// The highest channel with pattern data, plus one
+    /// ([`ItPattern::used_channels`]).
+    used_channels: usize,
 }
 
 impl ItModule {
@@ -242,6 +245,7 @@ impl ItModule {
         // === Patterns =====================================================
 
         let mut patterns: Vec<Vec<Vec<PatternSlot>>> = vec![];
+        let mut used_channels = 0;
         for pattern_seek in &pattern_offsets {
             if ser_it_module.len() < *pattern_seek as usize {
                 return Err(ImportError::UnexpectedEof);
@@ -250,6 +254,7 @@ impl ItModule {
             if *pattern_seek != 0 {
                 let data = &ser_it_module[*pattern_seek as usize..];
                 let itpattern = ItPattern::load(data)?;
+                used_channels = used_channels.max(itpattern.used_channels());
                 let pattern = itpattern.unpack()?;
                 patterns.push(pattern);
             } else {
@@ -294,6 +299,7 @@ impl ItModule {
             samples_header,
             patterns,
             samples,
+            used_channels,
         };
 
         // ---- codepage detection + re-decode of every text field ----
@@ -663,7 +669,16 @@ impl ItModule {
             // normalised to 0..1 here). Applied as a final-mix
             // multiplier by the player, separate from the Vxx-
             // animated global volume.
-            mix_volume: Volume::from_ratio(self.header.mix_volume.min(128) as i32, 128),
+            // ModPlug Tracker's and ChibiTracker's files at the level
+            // they were made at (`ItHeader::legacy_mix_level`).
+            mix_volume: {
+                let mv = self.header.mix_volume.min(128) as i32;
+                let channels = self.used_channels.max(self.channel_names.len());
+                match self.header.legacy_mix_level(channels) {
+                    Some((num, den)) => Volume::from_ratio(mv * num, 128 * den),
+                    None => Volume::from_ratio(mv, 128),
+                }
+            },
             // DAW layer is filled below by `build_timeline_layer`.
             tracks: vec![],
             clips: crate::core::daw::sorted_clips::SortedClips::new(),

@@ -175,7 +175,15 @@ fn walk_one_song(
             for ne in unit.navigation.iter() {
                 match ne {
                     NavigationEffect::PatternBreak(p) => do_break = Some(*p),
-                    NavigationEffect::PositionJump(p) => do_jump = Some(*p),
+                    NavigationEffect::PositionJump(p) => {
+                        do_jump = Some(*p);
+                        // PT/FT2: the jump clears the break row set by an
+                        // earlier channel; a later channel's break still
+                        // sets it
+                        if module.quirks.position_jump_resets_break_row {
+                            do_break = None;
+                        }
+                    }
                     NavigationEffect::PatternLoop(v) => {
                         if ch < nch {
                             loop_params[ch] = Some(*v);
@@ -219,9 +227,20 @@ fn walk_one_song(
         }
 
         // PositionJump (Bxx) — highest precedence, clears all loop state.
+        // A break on the same row (`Bxx` + `Dxx`) gives the landing row
+        // in the jumped-to order: row 0 if it has no such row (FT2's
+        // `pattPos >= numRows → 0` guard; PT's patterns are all 64 rows).
         if let Some(pos) = do_jump {
+            let target_len = order
+                .get(pos)
+                .and_then(|&pi| patterns.get(pi))
+                .map(|p| p.len())
+                .unwrap_or(0);
             order_idx = pos;
-            row_idx = 0;
+            row_idx = match do_break {
+                Some(r) if r < target_len => r,
+                _ => 0,
+            };
             loop_counter.fill(None);
             loop_anchor.fill(0);
             loop_iter_count = 0;
@@ -408,6 +427,45 @@ mod walker_wrap_tests {
         let wrap = walk_one_song(&module, &[order], &patterns, 0, &mut out);
         assert_eq!(out.len(), 8);
         assert_eq!(wrap, None);
+    }
+
+    /// `Bxx` + `Dxx` on one row: the order of the jump, the row of the
+    /// break. PT/FT2 (`position_jump_resets_break_row`): only a break in
+    /// a later channel than the jump counts; IT/S3M: either order.
+    #[test]
+    fn position_jump_with_break_lands_on_the_break_row() {
+        // order [0, 1]; pattern 0 row 0: B00 + D03 → order 0, row 3;
+        // row 3 plays, then the song goes on to order 1
+        let walk = |jump_ch: usize, break_ch: usize, resets: bool| {
+            let mut pat = pat_nch(4, 2);
+            pat[0][jump_ch]
+                .navigation
+                .push(NavigationEffect::PositionJump(0));
+            pat[0][break_ch]
+                .navigation
+                .push(NavigationEffect::PatternBreak(3));
+            let mut module = Module::default();
+            module.quirks.position_jump_resets_break_row = resets;
+            let mut out = Vec::new();
+            walk_one_song(
+                &module,
+                &[vec![0usize, 1]],
+                &[pat, pat_nch(4, 2)],
+                0,
+                &mut out,
+            );
+            out.iter()
+                .map(|e| (e.order_idx, e.row_idx))
+                .collect::<Vec<_>>()
+        };
+        let landed = vec![(0, 0), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3)];
+        // the break after the jump: row 3, in every tracker
+        assert_eq!(walk(0, 1, true), landed);
+        assert_eq!(walk(0, 1, false), landed);
+        // the break before the jump: PT/FT2 lose it (row 0 again — the
+        // song comes round at once), IT/S3M keep it
+        assert_eq!(walk(1, 0, true), vec![(0, 0)]);
+        assert_eq!(walk(1, 0, false), landed);
     }
 
     /// An `nch`-channel pattern of `rows` empty rows.

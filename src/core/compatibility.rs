@@ -149,6 +149,17 @@ pub struct PlaybackQuirks {
     /// there the break's target row survives. MOD/PT on; XM/S3M/IT off.
     pub pattern_loop_break_resets_row: bool,
 
+    /// A position jump (`Bxx`) clears the shared break row, so a
+    /// `PatternBreak` (`Dxx`) on the same row sets the landing row only
+    /// when its channel comes *after* the jump's; before it, the jump
+    /// lands at row 0. ProTracker: `positionJump` sets `pBreakPos = 0`
+    /// (`pt2_replayer.c`); FT2 the same (`ft2_replayer.c:positionJump`).
+    /// Off: the break row stands whatever the channel order, as in
+    /// Impulse Tracker, whose `Bxx` leaves `break_row` alone (schism
+    /// `effects.c`). Either way, a jump with a break on its row lands
+    /// at the break's row of the jumped-to order. MOD/XM on; S3M/IT off.
+    pub position_jump_resets_break_row: bool,
+
     // --- Tremor ---
     /// The tremor effect (I / T) uses a persistent state machine
     /// whose on/off counter carries across rows — consecutive

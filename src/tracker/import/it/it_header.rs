@@ -113,6 +113,10 @@ pub struct ItHeader {
     /// Reserved field ("OMPT" for interpreted Mod Plug files).
     pub(crate) reserved: String,
 
+    /// The same four bytes as read (the edit timer of IT 2.07+, "CHBI"
+    /// for ChibiTracker, zero for ModPlug Tracker).
+    pub(crate) reserved_bytes: [u8; 4],
+
     /// Initial pan of the channels
     /// Each byte is a pan value (examples: 0 is left pan, 32 is center pan and 64 is right pan).
     pub(crate) initial_channel_pan: [u8; 64],
@@ -171,6 +175,7 @@ impl ItHeader {
             message_length,
             message_offset,
             reserved: bytes_to_trimmed_string(&reserved_bytes),
+            reserved_bytes,
             initial_channel_pan,
             initial_channel_volume,
         };
@@ -191,6 +196,47 @@ impl ItHeader {
     /// Mod Plug file?
     pub fn is_ompt(&self) -> bool {
         self.reserved == "OMPT"
+    }
+
+    /// The mix level the authoring tracker played the module at, as a
+    /// fraction of IT's own (`mix_volume` scales by it), for the
+    /// trackers whose files sound at another level than IT's:
+    ///
+    /// * ModPlug Tracker (its headers are recognised the way OpenMPT's
+    ///   loader does, `Load_it.cpp`: `cwtv`/`cmwt` 0x214/0x202 and
+    ///   0x217/0x200 with a zero reserved field, 0x300/0x300 of OpenMPT
+    ///   1.17.02.20–25, 0x888): its "original" mix levels attenuate by
+    ///   the number of channels — `PreAmpTable[channels / 2] / 64`
+    ///   (`Sndmix.cpp`), 1.5 to 2.94 times quieter than IT;
+    /// * ChibiTracker (`cwtv`/`cmwt` 0x214, reserved "CHBI"): half the
+    ///   mix volume.
+    ///
+    /// `channels`: the highest channel with pattern data, plus one (or
+    /// as many as the file names, if more). `None`: IT's own level.
+    pub fn legacy_mix_level(&self, channels: usize) -> Option<(i32, i32)> {
+        const PRE_AMP: [i32; 16] = [
+            0x60, 0x60, 0x60, 0x70, 0x80, 0x88, 0x90, 0x98, 0xA0, 0xA4, 0xA8, 0xAC, 0xB0, 0xB4,
+            0xB8, 0xBC,
+        ];
+        let (cwt, cmwt) = (self.created_with_tracker, self.compatible_with_tracker);
+        let zero = self.reserved_bytes == [0; 4];
+        let modplug = (cwt == 0x0214 && cmwt == 0x0202 && zero)
+            || (cwt == 0x0217 && cmwt == 0x0200 && zero)
+            || (cwt == 0x0300
+                && cmwt == 0x0300
+                && zero
+                && self.order_number == 256
+                && self.pan_separation == 128
+                && self.pitch_wheel_depth == 0)
+            || cwt == 0x0888
+            || cmwt == 0x0888;
+        if modplug {
+            Some((64, PRE_AMP[channels.clamp(1, 31) / 2]))
+        } else if cwt == 0x0214 && cmwt == 0x0214 && &self.reserved_bytes == b"CHBI" {
+            Some((1, 2))
+        } else {
+            None
+        }
     }
 
     pub fn is_post20(&self) -> bool {
@@ -259,5 +305,58 @@ impl ItHeader {
     /// Bit 3: Checks if Embedded MIDI Macro is present.
     pub fn is_embedded_midi_macro(&self) -> bool {
         (self.special_flags & (1 << 3)) != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 192-byte header: magic, the tracker versions, the reserved
+    /// field, an order count, separation and pitch-wheel depth.
+    fn header(cwt: u16, cmwt: u16, reserved: &[u8; 4]) -> ItHeader {
+        let mut b = alloc::vec![0u8; IT_HEADER_SIZE];
+        b[0..4].copy_from_slice(b"IMPM");
+        b[0x28..0x2A].copy_from_slice(&cwt.to_le_bytes());
+        b[0x2A..0x2C].copy_from_slice(&cmwt.to_le_bytes());
+        b[0x31] = 48;
+        b[0x34] = 128;
+        b[0x3C..0x40].copy_from_slice(reserved);
+        ItHeader::load(&b).unwrap().0
+    }
+
+    #[test]
+    fn legacy_mix_levels() {
+        // ModPlug Tracker b3.2–1.09 and 1.09–1.16: by the channels
+        assert_eq!(
+            header(0x214, 0x202, &[0; 4]).legacy_mix_level(30),
+            Some((64, 0xBC))
+        );
+        assert_eq!(
+            header(0x217, 0x200, &[0; 4]).legacy_mix_level(14),
+            Some((64, 0x98))
+        );
+        assert_eq!(
+            header(0x217, 0x200, &[0; 4]).legacy_mix_level(0),
+            Some((64, 0x60))
+        );
+        assert_eq!(
+            header(0x217, 0x200, &[0; 4]).legacy_mix_level(64),
+            Some((64, 0xBC))
+        );
+        // ChibiTracker: half
+        assert_eq!(
+            header(0x214, 0x214, b"CHBI").legacy_mix_level(8),
+            Some((1, 2))
+        );
+        // Impulse Tracker itself (an edit timer in the reserved field),
+        // Schism Tracker, an OpenMPT export: IT's level
+        assert_eq!(
+            header(0x217, 0x200, &[1, 2, 3, 4]).legacy_mix_level(8),
+            None
+        );
+        assert_eq!(header(0x214, 0x214, &[0; 4]).legacy_mix_level(8), None);
+        assert_eq!(header(0x1050, 0x214, &[0; 4]).legacy_mix_level(8), None);
+        assert_eq!(header(0x5131, 0x214, b"OMPT").legacy_mix_level(8), None);
     }
 }

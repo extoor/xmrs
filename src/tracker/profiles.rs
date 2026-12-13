@@ -22,6 +22,8 @@ pub fn ft2() -> PlaybackQuirks {
         k00_eats_note: true,
         volcol_b_advances_vibrato: true,
         e60_leaks_to_next_pattern: true,
+        // `positionJump` clears `pBreakPos`, as in PT
+        position_jump_resets_break_row: true,
         pan_reset_policy: PanResetPolicy::Always,
         // FT2 itself sets `song.speed = 0` on `F00` and then freezes
         // (no song-end concept). Every modern XM player (OpenMPT,
@@ -83,6 +85,9 @@ pub fn pt() -> PlaybackQuirks {
         // same-row loop-jump + break lands at row 0, not the break
         // target (`pt2_replayer.c:1429`).
         pattern_loop_break_resets_row: true,
+        // `positionJump` clears `pBreakPos`: a `Dxx` before the `Bxx`
+        // (in channel order) is lost, one after it sets the row
+        position_jump_resets_break_row: true,
         // Amiga channels are hard-panned by the hardware in a fixed
         // L-R-R-L layout (set by the importer's `channel_defaults`).
         // That pan is a property of the channel, not the sample, so a

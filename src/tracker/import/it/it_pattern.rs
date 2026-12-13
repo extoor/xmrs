@@ -80,6 +80,40 @@ impl ItPattern {
         })
     }
 
+    /// The highest channel with data in this pattern, plus one (0: none).
+    /// A channel counts once its mask carries a note, an instrument, a
+    /// volume or an effect, whether given or "the last one" — as
+    /// OpenMPT counts the channels of an IT file (`Load_it.cpp`).
+    pub fn used_channels(&self) -> usize {
+        const SKIP: [usize; 16] = [0, 1, 1, 2, 1, 2, 2, 3, 2, 3, 3, 4, 3, 4, 4, 5];
+        let d = &self.packed_data;
+        let rows = self.row_count.max(0) as usize;
+        let mut masks = [0u8; 128];
+        let (mut used, mut row, mut i) = (0, 0, 0);
+        while row < rows && i < d.len() {
+            let b = d[i];
+            i += 1;
+            if b == 0 {
+                row += 1;
+                continue;
+            }
+            let ch = ((b & 0x7F) as usize).saturating_sub(1);
+            if b & 0x80 != 0 {
+                let Some(&m) = d.get(i) else { break };
+                masks[ch] = m;
+                i += 1;
+            }
+            let m = masks[ch] & 0x0F;
+            if m != 0 {
+                if ch < 64 {
+                    used = used.max(ch + 1);
+                }
+                i += SKIP[m as usize];
+            }
+        }
+        used
+    }
+
     pub fn unpack(&self) -> Result<Vec<Vec<PatternSlot>>, ImportError> {
         if self.row_count <= 0 {
             return Ok(vec![]);
@@ -186,5 +220,30 @@ impl ItPattern {
             }
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod used_channels_tests {
+    use super::*;
+
+    #[test]
+    fn counts_the_highest_channel_with_data() {
+        // row 0: channel 2 (mask: note), C-5; channel 5 (mask: none: an
+        // empty cell); row 1: channel 2 again with its last mask
+        let data = [
+            0x83, 0x01, 60, //
+            0x86, 0x00, //
+            0x00, //
+            0x03, 61, //
+            0x00,
+        ];
+        let mut raw = alloc::vec![0u8; 8];
+        raw[0..2].copy_from_slice(&(data.len() as u16).to_le_bytes());
+        raw[2..4].copy_from_slice(&2i16.to_le_bytes());
+        raw.extend_from_slice(&data);
+        let p = ItPattern::load(&raw).unwrap();
+        assert_eq!(p.used_channels(), 3);
+        assert_eq!(ItPattern::default().used_channels(), 0);
     }
 }
